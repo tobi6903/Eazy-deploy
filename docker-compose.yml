@@ -1,0 +1,149 @@
+# Project name for containers, network and volumes.
+# Upgrading from the old "dploy" names? Run scripts/migrate-docker-names.sh first.
+name: eazy-deploy
+
+services:
+   eazy-deploy-db:
+      # Postgres 18+ images expect a different volume path than the one below.
+      image: postgres:17-alpine
+      container_name: eazy-deploy-db
+      environment:
+         - POSTGRES_USER=${POSTGRES_USER}
+         - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+         - POSTGRES_DB=${POSTGRES_DB}
+      ports:
+         - "${POSTGRES_PORT:-5432}:5432"
+      volumes:
+         - pg_data:/var/lib/postgresql/data
+      healthcheck:
+         test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+         interval: 5s
+         timeout: 5s
+         retries: 5
+      restart: unless-stopped
+
+   redis:
+      image: redis:alpine
+      container_name: eazy-deploy-redis
+      ports:
+         - "${REDIS_PORT:-6379}:6379"
+      volumes:
+         - redis_data:/data
+      restart: unless-stopped
+
+   minio:
+      image: cgr.dev/chainguard/minio:latest
+      container_name: eazy-deploy-minio
+      ports:
+         - "9000:9000"
+         - "9001:9001"
+      environment:
+         - MINIO_ROOT_USER=${S3_ACCESS_KEY}
+         - MINIO_ROOT_PASSWORD=${S3_SECRET_KEY}
+      command: server /data --console-address ":9001"
+      volumes:
+         - minio_data:/data
+      restart: unless-stopped
+
+   minio-init:
+      image: cgr.dev/chainguard/minio-client:latest-dev
+      container_name: eazy-deploy-minio-init
+      depends_on:
+         - minio
+      entrypoint: >
+         /bin/sh -c "
+         until (/usr/bin/mc alias set myminio http://minio:9000 ${S3_ACCESS_KEY} ${S3_SECRET_KEY}) do echo '...waiting for minio...' && sleep 1; done;
+         /usr/bin/mc mb myminio/dploy-deployments --ignore-existing;
+         /usr/bin/mc anonymous set download myminio/dploy-deployments;
+         exit 0;
+         "
+
+   eazy-deploy-api:
+      image: eazy-deploy/api:latest
+      build:
+         context: .
+         dockerfile: Dockerfile
+         target: api_runner
+      container_name: eazy-deploy-api
+      command: ["./eazy-deploy-api"]
+      ports:
+         - "8080:8080"
+         - "8000:8000"
+      environment:
+         - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@eazy-deploy-db:5432/${POSTGRES_DB}?sslmode=disable
+         - REDIS_ADDR=redis:6379
+         - PORT=${API_PORT}
+         - JWT_SECRET=${JWT_SECRET}
+         - INVITE_CODE=${INVITE_CODE:-}
+         - ENV_ENCRYPTION_KEY=${ENV_ENCRYPTION_KEY:-}
+         - READY_TIMEOUT=${READY_TIMEOUT:-60s}
+         - DRAIN_TIMEOUT=${DRAIN_TIMEOUT:-60s}
+         - S3_ACCESS_KEY=${S3_ACCESS_KEY}
+         - S3_SECRET_KEY=${S3_SECRET_KEY}
+         - ALLOWED_ORIGINS=${ALLOWED_ORIGINS}
+         - BASE_DOMAIN=${BASE_DOMAIN}
+         - BASE_DOMAIN_PROTOCOL=${BASE_DOMAIN_PROTOCOL}
+      volumes:
+         - /var/run/docker.sock:/var/run/docker.sock
+         - ./eazy-deploy-clones:/app/eazy-deploy-clones
+      depends_on:
+         eazy-deploy-db:
+            condition: service_healthy
+         redis:
+            condition: service_started
+      restart: unless-stopped
+
+   eazy-deploy-worker:
+      image: eazy-deploy/worker:latest
+      build:
+         context: .
+         dockerfile: Dockerfile
+         target: worker_runner
+      container_name: eazy-deploy-worker
+      command: ["./eazy-deploy-worker"]
+      environment:
+         - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@eazy-deploy-db:5432/${POSTGRES_DB}?sslmode=disable
+         - REDIS_ADDR=redis:6379
+         - JWT_SECRET=${JWT_SECRET}
+         - ENV_ENCRYPTION_KEY=${ENV_ENCRYPTION_KEY:-}
+         - READY_TIMEOUT=${READY_TIMEOUT:-60s}
+         - S3_ACCESS_KEY=${S3_ACCESS_KEY}
+         - S3_SECRET_KEY=${S3_SECRET_KEY}
+         - BASE_DOMAIN=${BASE_DOMAIN}
+         - BASE_DOMAIN_PROTOCOL=${BASE_DOMAIN_PROTOCOL}
+      volumes:
+         - /var/run/docker.sock:/var/run/docker.sock
+         - ./eazy-deploy-clones:/app/eazy-deploy-clones
+      depends_on:
+         eazy-deploy-db:
+            condition: service_healthy
+         redis:
+            condition: service_started
+      restart: unless-stopped
+
+   eazy-deploy-web:
+      image: eazy-deploy/web:latest
+      container_name: eazy-deploy-web
+      build:
+         context: ./frontend
+         dockerfile: Dockerfile
+         args:
+            NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL}
+            NEXT_PUBLIC_API_BASE: ${NEXT_PUBLIC_API_BASE}
+            NEXT_PUBLIC_WS_BASE: ${NEXT_PUBLIC_WS_BASE}
+            NEXT_PUBLIC_SITE_URL: ${SITE_URL:-http://localhost:3000}
+            NEXT_PUBLIC_BASE_DOMAIN: ${BASE_DOMAIN:-localhost:8000}
+            NEXT_PUBLIC_BASE_DOMAIN_PROTOCOL: ${BASE_DOMAIN_PROTOCOL:-http}
+            NEXT_PUBLIC_SERVER_IP: ${SERVER_IP:-}
+            NEXT_PUBLIC_GITHUB_URL: ${GITHUB_URL-https://github.com/tobi6903/Eazy-deploy}
+      ports:
+         - "3000:3000"
+      environment:
+         - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
+         - NEXT_PUBLIC_API_BASE=${NEXT_PUBLIC_API_BASE}
+         - NEXT_PUBLIC_WS_BASE=${NEXT_PUBLIC_WS_BASE}
+
+volumes:
+   pg_data:
+   redis_data:
+   minio_data:

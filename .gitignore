@@ -5,3 +5,7 @@
 
 .zed
 /dploy-clones
+
+# Standalone HTML pages kept locally
+/sky-hopper.html
+/eazy-deploy-explained.html
