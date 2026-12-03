@@ -1,0 +1,7 @@
+.env*
+!.env.example
+
+/eazy-deploy-clones
+
+.zed
+/dploy-clones
